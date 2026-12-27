@@ -27,8 +27,8 @@ library("leaflet.extras")
 boundary_box <-
   getbb ('London Borough of Lewisham', format_out = 'polygon')
 
-parking <- opq(bbox = boundary_box, timeout = 120) |>
-  add_osm_feature(key = 'amenity', value = 'bicycle_parking') |>
+facilities <- opq(bbox = boundary_box, timeout = 120) |>
+  add_osm_feature(key = 'amenity', value = c('bicycle_parking', 'bicycle_repair_station')) |>
   add_osm_feature (key = "access", value = "!private") |>
   osmdata_sf () |>
   trim_osmdata (boundary_box) |>
@@ -43,6 +43,14 @@ makeLabel <- function(points) {
       ")"
     ))
   return(points)
+}
+
+osmLink <- function(osm_type, osm_id) {
+  paste0(
+    "<a href=\"https://www.openstreetmap.org/",
+    osm_type, "/", htmlEscape(osm_id, attribute = TRUE),
+    "\"><b>View</b> in map</a>"
+  )
 }
 
 makePopup <- function(points, osm_type) {
@@ -65,14 +73,24 @@ makePopup <- function(points, osm_type) {
         "Description: ",
         htmlEscape(points$description),
         "<br/>",
-        "<a href=\"https://www.openstreetmap.org/",
-        osm_type,
-        "/",
-        htmlEscape(points$osm_id),
-        "\"><b>View</b> in map</a>"
+        osmLink(.env$osm_type, points$osm_id)
       )
     )
   return(points)
+}
+
+makeRepairPopup <- function(points, osm_type) {
+  detail <- function(value) {
+    if (is.null(value)) return("")
+    ifelse(is.na(value) | value == "", "", paste0(htmlEscape(value), "<br/>"))
+  }
+
+  paste0(
+    "<b>Bicycle Repair Station</b><br/>",
+    detail(points[["name"]]),
+    detail(points[["description"]]),
+    osmLink(osm_type, points$osm_id)
+  )
 }
 
 getColor <- function(parkingpoints) {
@@ -108,6 +126,34 @@ makeIcons <- function(points) {
   return(icons)
 }
 
+addFacilities <- function(map, points, osm_type) {
+  if (is.null(points) || nrow(points) == 0) return(map)
+
+  if (osm_type == "way") {
+    points <- points |>
+      st_transform(crs = 32632) |>
+      st_centroid() |>
+      st_transform(crs = 4326)
+  }
+
+  parking <- dplyr::filter(points, amenity == "bicycle_parking")
+  if (nrow(parking) > 0) {
+    parking <- makePopup(parking, osm_type)
+    map <- addAwesomeMarkers(map, data = parking, icon = makeIcons(parking),
+                             popup = parking$popup)
+  }
+
+  repairs <- dplyr::filter(points, amenity == "bicycle_repair_station")
+  if (nrow(repairs) > 0) {
+    repairIcon <- makeAwesomeIcon(icon = "wrench", library = "fa",
+                                  markerColor = "blue", iconColor = "white",
+                                  squareMarker = FALSE)
+    map <- addAwesomeMarkers(map, data = repairs, icon = repairIcon,
+                             popup = makeRepairPopup(repairs, osm_type))
+  }
+  return(map)
+}
+
 cycleway <- opq(bbox = boundary_box, timeout = 120) |>
   add_osm_feature(key = 'highway', value = 'cycleway') |>
   osmdata_sf() |>
@@ -117,26 +163,10 @@ cycleway <- opq(bbox = boundary_box, timeout = 120) |>
 
 ```{r, map, echo=FALSE, message=FALSE, warning=FALSE}
 
-parkingPoints <- parking$osm_points |>
-  makePopup(osm_type = "node")
-pointIcons <- makeIcons(parking$osm_points)
-
-parkingPolygons <- parking$osm_polygons |>
-  st_transform(crs = 32632) |>
-  st_centroid() |>
-  st_transform(crs = 4326) |>
-  makePopup(osm_type = "way")
-polygonIcons <- makeIcons(parkingPolygons)
-
-parkingPoints |>
-  leaflet(height = "800px", width = "100%") |>
+leaflet(height = "800px", width = "100%") |>
   addProviderTiles(providers$CartoDB.Positron) |>
-  addAwesomeMarkers(icon = pointIcons,
-                    popup = parkingPoints$popup, ) |>
-  addAwesomeMarkers(data = parkingPolygons,
-                    icon = polygonIcons,
-                    popup = parkingPolygons$popup,
-  ) |>
+  addFacilities(facilities$osm_points, "node") |>
+  addFacilities(facilities$osm_polygons, "way") |>
   addPolylines(data = cycleway$osm_lines, opacity = 0.2) |>
   leaflet.extras::addResetMapButton() #|>
 #  leaflet.extras::addControlGPS(
